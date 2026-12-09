@@ -17,7 +17,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
-            zip unzip python3 curl xz-utils git
+            zip unzip python3 curl xz-utils git dwarves libelf-dev
 
       - name: AOSP clang r450784d（Android 13 内核官方工具链）
         run: |
@@ -98,7 +98,8 @@ jobs:
           "$HOME/gki/scripts/kconfig/merge_config.sh" -m -O "$HOME/out" "$HOME/out/.config" /tmp/vcam.fragment || true
           "$HOME/gki/scripts/config" --file "$HOME/out/.config" \
             --disable LTO_CLANG_THIN --disable LTO_CLANG_FULL --disable LTO_CLANG \
-            --enable LTO_NONE --disable CFI_CLANG --disable CFI_PERMISSIVE || true
+            --enable LTO_NONE --disable CFI_CLANG --disable CFI_PERMISSIVE \
+            --disable DEBUG_INFO --disable DEBUG_INFO_BTF --disable DEBUG_INFO_DWARF4 || true
           make -C "$HOME/gki" O="$HOME/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
           echo "--- 关键开关 ---"
           grep -E '^CONFIG_(VCAM_|LTO|CFI)' "$HOME/out/.config" || true
