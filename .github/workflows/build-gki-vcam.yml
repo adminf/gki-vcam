@@ -1,0 +1,123 @@
+name: build-gki-vcam
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout（只有几百 KB：驱动源码 + 两个 .bin + 脚本）
+        uses: actions/checkout@v4
+
+      - name: 依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev \
+            zip unzip python3 curl xz-utils git
+
+      - name: AOSP clang r450784d（Android 13 内核官方工具链）
+        run: |
+          curl -fsSL -o /tmp/clang.tar.gz \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android13-release/clang-r450784d.tar.gz"
+          sudo mkdir -p /opt/clang && sudo tar -xzf /tmp/clang.tar.gz -C /opt/clang
+          /opt/clang/bin/clang --version | head -1
+
+      - name: 拉 AOSP GKI 内核（android13-5.15）
+        run: |
+          git clone --depth 1 -b android13-5.15 \
+            https://android.googlesource.com/kernel/common "$HOME/gki"
+
+      - name: 集成 vcam 驱动
+        run: |
+          cp -a drivers/misc/vcam "$HOME/gki/drivers/misc/"
+          grep -q 'source "drivers/misc/vcam/Kconfig"' "$HOME/gki/drivers/misc/Kconfig" || \
+            echo 'source "drivers/misc/vcam/Kconfig"' >> "$HOME/gki/drivers/misc/Kconfig"
+          grep -q 'obj-y.*+= vcam/' "$HOME/gki/drivers/misc/Makefile" || \
+            echo 'obj-y += vcam/' >> "$HOME/gki/drivers/misc/Makefile"
+          ls -l "$HOME/gki/drivers/misc/vcam"
+
+      - name: 生成 vcam 的 Kconfig / Makefile / blob.S
+        run: |
+          cd "$HOME/gki/drivers/misc/vcam"
+          cat > Kconfig <<'EOF'
+          config VCAM_DEVID
+          	bool "vcam: device identity spoof"
+          	default n
+          	depends on PROC_FS
+          	select CRYPTO
+          	select CRYPTO_HMAC
+          	select CRYPTO_SHA256
+
+          config VCAM_AVC_HOOK
+          	bool "vcam: AVC allow-list hook"
+          	default n
+          	depends on KPROBES
+
+          config VCAM_DEPLOY
+          	bool "vcam: private payload deployer (vcamd/vcamctl)"
+          	default n
+          EOF
+          cat > Makefile <<'EOF'
+          obj-$(CONFIG_VCAM_DEVID)    += vcam_dev_cfg.o
+          vcam_dev_cfg-y              := dev_cfg_main.o prop_patch.o
+
+          obj-$(CONFIG_VCAM_AVC_HOOK) += vcam_avc.o
+          vcam_avc-y                  := qc_cam_avc.o
+
+          obj-$(CONFIG_VCAM_DEPLOY)   += vcam_deploy.o
+          vcam_deploy-y               := vcam_deploy.o blob.o
+
+          ccflags-y += -I$(src)
+          EOF
+          cat > blob.S <<'EOF'
+          	.section .rodata
+          	.global _blob_vcamd_start
+          	.global _blob_vcamd_end
+          _blob_vcamd_start:
+          	.incbin "vcamd.bin"
+          _blob_vcamd_end:
+          	.global _blob_vcamctl_start
+          	.global _blob_vcamctl_end
+          _blob_vcamctl_start:
+          	.incbin "vcamctl.bin"
+          _blob_vcamctl_end:
+          EOF
+          sed -i 's/^          //' Kconfig Makefile blob.S
+          echo "--- Makefile ---"; cat Makefile
+
+      - name: 配置（关 LTO/CFI 省内存，适配 16 GB runner）
+        run: |
+          export PATH=/opt/clang/bin:$PATH
+          mkdir -p "$HOME/out"
+          make -C "$HOME/gki" O="$HOME/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 gki_defconfig
+          printf 'CONFIG_VCAM_DEVID=y\nCONFIG_VCAM_AVC_HOOK=y\nCONFIG_VCAM_DEPLOY=y\n' > /tmp/vcam.fragment
+          "$HOME/gki/scripts/kconfig/merge_config.sh" -m -O "$HOME/out" "$HOME/out/.config" /tmp/vcam.fragment || true
+          "$HOME/gki/scripts/config" --file "$HOME/out/.config" \
+            --disable LTO_CLANG_THIN --disable LTO_CLANG_FULL --disable LTO_CLANG \
+            --enable LTO_NONE --disable CFI_CLANG --disable CFI_PERMISSIVE || true
+          make -C "$HOME/gki" O="$HOME/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          echo "--- 关键开关 ---"
+          grep -E '^CONFIG_(VCAM_|LTO|CFI)' "$HOME/out/.config" || true
+
+      - name: 编译 Image（-j4）
+        run: |
+          export PATH=/opt/clang/bin:$PATH
+          make -C "$HOME/gki" O="$HOME/out" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j4 Image
+
+      - name: 收集产物到工作区
+        run: |
+          mkdir -p artifacts
+          cp -f "$HOME/out/arch/arm64/boot/Image" artifacts/Image_private
+          cp -f "$HOME/out/.config" artifacts/Image_private.config || true
+          ls -l artifacts
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gki-vcam-image
+          path: artifacts/
+          if-no-files-found: error
