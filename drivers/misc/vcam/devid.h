@@ -58,6 +58,5 @@ extern struct devid_ctx g_devid;
 int  dev_cfg_reload(void);
 void dev_cfg_apply(void);
 int  dev_cfg_dump(char *buf, size_t n);
-void dev_cfg_exit(void);
 
 #endif

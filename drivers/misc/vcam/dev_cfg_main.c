@@ -429,11 +429,6 @@ static void __exit dev_cfg_exit_impl(void)
 		remove_proc_entry("dev_cfg", NULL);
 }
 
-void dev_cfg_exit(void)
-{
-	dev_cfg_exit_impl();
-}
-
 module_init(dev_cfg_init);
 module_exit(dev_cfg_exit_impl);
 MODULE_LICENSE("GPL");
